@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101210">
+  <meta name="description" content="Measure SQL performance, inspect query plans, and validate optimizations in an isolated database sandbox.">
+  <title>QueryPerf — SQL performance workbench</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;650;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/site.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="QueryPerf home"><span class="brand-symbol">Q<span>↗</span></span><span>queryperf</span><small>WORKBENCH</small></a>
+    <div class="connection"><i></i><span id="connectionText">CONNECTING TO SANDBOX</span></div>
+    <div class="top-actions"><label class="dialect"><span>ENGINE</span><select id="engineSelect"><option value="sqlite">SQLite</option><option value="postgres">PostgreSQL</option><option value="mysql">MySQL</option></select></label><button class="quiet-button toolbox-trigger" id="toolboxOpen"><span class="toolbox-spark">✳</span> Toolbox</button><button class="quiet-button" id="transpileOpen">Dialect tools</button><button class="quiet-button" id="historyOpen">Run history <span id="historyCount"></span></button><button class="icon-button" id="helpOpen" aria-label="Keyboard shortcuts">?</button></div>
+  </header>
+  <main>
+    <section class="page-heading"><div><div class="overline">DATABASE PERFORMANCE / LAB 01</div><h1>Make every query<br><em>earn its place.</em></h1></div><p>Run it. Read the plan. Prove the improvement.<br>All measurements happen in an isolated SQLite sandbox.</p><div class="heading-mark" aria-hidden="true">01<br><span>—</span><br>03</div></section>
+    <div class="workspace">
+      <section class="compose panel">
+        <div class="section-top"><div><div class="overline">01 / INPUT</div><h2>Query workspace</h2></div><div class="tab-pills"><button class="active" data-editor="query">SQL query</button><button data-editor="schema">Schema</button></div></div>
+        <div class="editor-wrap"><div class="editor-gutter" id="editorGutter">01</div><textarea id="queryInput" aria-label="SQL query" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea><textarea id="schemaInput" class="is-hidden" aria-label="Schema DDL" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea></div>
+        <div class="editor-footer"><span><i class="lock-dot"></i> Isolated sandbox <span class="muted-sep">/</span> <span id="editorStats">1 line</span></span><div><button class="text-button" id="formatBtn">Format SQL</button><button class="text-button" id="clearBtn">Clear</button><button class="run-button" id="analyzeBtn"><span id="analyzeText">Run analysis</span><kbd>⌘ ↵</kbd></button></div></div>
+        <div class="config-row"><label>WORKLOAD<select id="workloadProfile"><option value="uniform">Uniform</option><option value="pareto_skewed">80/20 skew</option><option value="bursty_timeseries">Bursty time series</option><option value="high_cardinality">High cardinality</option></select></label><label>DATA VOLUME<select id="scaleMultiplier"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="5">5×</option><option value="10">10×</option></select></label><label>START FROM<select id="sampleSelect"><option value="ecommerce">Orders by date</option><option value="subquery">Correlated lookup</option><option value="wildcard">Leading wildcard</option></select></label><button class="load-button" id="loadSample">Load sample <span>↗</span></button></div>
+        <div class="sample-strip"><span>TRY A SCENARIO</span><button data-sample="ecommerce">01 &nbsp; Date filter + join</button><button data-sample="subquery">02 &nbsp; Repeated lookup</button><button data-sample="wildcard">03 &nbsp; Leading wildcard</button></div>
+      </section>
+
+      <section class="results panel" aria-label="Analysis results">
+        <div class="section-top result-top"><div><div class="overline">02 / EVIDENCE</div><h2 id="resultHeading">Performance report</h2></div><div class="export-actions"><button id="exportJson" disabled>Export JSON</button><button id="exportReport" disabled>Print report</button></div></div>
+        <nav class="result-tabs" aria-label="Report sections"><button class="selected" data-view="overview">Overview</button><button data-view="plan">Query plan</button><button data-view="rewrites">Rewrites <b id="rewriteCount">—</b></button><button data-view="benchmarks">Benchmarks</button><button data-view="forensics">Forensics</button></nav>
+        <div id="resultScroll" class="result-scroll"><section id="emptyState" class="welcome"><div class="welcome-note"><div class="overline">A BETTER QUERY STARTS WITH EVIDENCE</div><h3>See what the database<br>actually does.</h3><p>Paste a query or choose a scenario. QueryPerf benchmarks the original and proposed SQL, then checks the result sets before calling an optimization safe.</p><div class="welcome-foot"><span>READ-ONLY EXECUTION</span><span>·</span><span>REAL PLAN DATA</span><span>·</span><span>LOCAL SANDBOX</span></div></div><div class="welcome-graphic"><div class="graphic-label">QUERY PATH / 04 STEPS</div><div class="path-node"><span>01</span><div><b>Parse the request</b><small>Validate SQL & schema</small></div><i>✓</i></div><div class="path-connector"></div><div class="path-node"><span>02</span><div><b>Measure execution</b><small>Baseline query timing</small></div><i>↗</i></div><div class="path-connector"></div><div class="path-node"><span>03</span><div><b>Inspect the plan</b><small>Find scans, sorts & joins</small></div><i>⌕</i></div><div class="path-connector"></div><div class="path-node"><span>04</span><div><b>Verify the rewrite</b><small>Compare result fingerprints</small></div><i>◎</i></div></div></section><section id="loadingState" class="loading is-hidden" aria-live="polite"><div class="loading-line"><i></i></div><div class="overline">RUNNING ANALYSIS</div><h3>Following the query through the engine.</h3><p>Building a disposable database, measuring execution, and comparing candidate plans.</p><div class="load-steps"><span>SCHEMA</span><span>EXECUTION</span><span>PLAN</span><span>VERIFICATION</span></div></section><section id="resultViews" class="is-hidden" aria-live="polite"></section></div>
+        <div class="result-foot"><span id="runStatus">READY / waiting for query</span><span>⌘ / CTRL + ENTER TO RUN</span></div>
+      </section>
+    </div>
+    <footer class="page-foot"><span>QUERY PERFORMANCE, WITHOUT GUESSWORK.</span><span>MEASUREMENTS ARE SPECIFIC TO THIS SANDBOX RUN.</span></footer>
+  </main>
+  <div id="dialogRoot"></div><div id="toastRegion" aria-live="polite" aria-atomic="true"></div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

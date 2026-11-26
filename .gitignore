@@ -1,0 +1,42 @@
+# Environment and Virtual Environments
+.venv/
+venv/
+ENV/
+.env
+
+# Python Cache & Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.pytest_cache/
+
+# Local QueryPerf SQLite History
+.queryperf_history.sqlite
+*.sqlite3
+
+# AI Agent Frameworks, Skills & Tooling
+.agent/
+.agents/
+skills/
+skills-lock.json
+.claude/
+.cursor/
+.windsurf/
+
+# Node & Package Managers
+node_modules/
+package-lock.json
+
+# Scratch, Artifacts & Logs
+capture/
+craft.json
+feed.json
+investigation.cany/
+inbox/
+reference/
+transcript.json
+usage.json
+
+# OS Artifacts
+.DS_Store
+Thumbs.db
