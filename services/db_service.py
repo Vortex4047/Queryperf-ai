@@ -229,6 +229,31 @@ class DatabaseSandboxService:
             raise ValueError(f"SQLite could not execute the query: {exc}") from exc
         return round(sum(elapsed) / len(elapsed), 4), round(sum(cpu_elapsed) / len(cpu_elapsed), 4), len(rows)
 
+    def benchmark_parameterized_query(self, cursor: sqlite3.Cursor, query: str, parameters, iterations: int = 7, total_deadline: float | None = None) -> tuple[list[float], list[int]]:
+        """Run bound-value measurements with the same warmups, cap, and VM deadline as benchmark_query."""
+        self.validate_read_only_query(query)
+        if iterations < 3 or iterations > 30:
+            raise ValueError("iterations must be between 3 and 30")
+        samples, row_counts = [], []
+        try:
+            for run in range(iterations + 2):
+                now = time.perf_counter()
+                if total_deadline is not None and now >= total_deadline:
+                    raise ValueError("Parameter sensitivity exceeded its 60-second total execution budget.")
+                deadline = min(now + 3.0, total_deadline) if total_deadline is not None else now + 3.0
+                cursor.connection.set_progress_handler(lambda: 1 if time.perf_counter() > deadline else 0, 1_000)
+                started = time.perf_counter_ns()
+                try:
+                    rows = cursor.execute(self._capped_query(query), parameters).fetchall()
+                finally:
+                    cursor.connection.set_progress_handler(None, 0)
+                if run >= 2:
+                    samples.append((time.perf_counter_ns() - started) / 1_000_000)
+                    row_counts.append(len(rows))
+        except sqlite3.Error as exc:
+            raise ValueError(f"Parameterized SQLite query failed or timed out: {exc}") from exc
+        return samples, row_counts
+
     @staticmethod
     def estimate_io_reads(plan: str, total_rows: int = 1200) -> int:
         return plan.lower().count("scan") * total_rows + plan.lower().count("search") * 24

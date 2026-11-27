@@ -13,6 +13,7 @@ from schemas import (BenchmarkDistributionRequest, BenchmarkDistributionResponse
                      PlanHeatmapItem, VisualPlanNode, EquivalenceTestRequest,
                      EquivalenceTestResponse, IndexOverheadReport, IndexOverheadRequest,
                      TranspileRequest, TranspileResponse, WorkloadProfileInfo)
+from schemas import ParameterSensitivityRequest, ParameterSensitivityResponse
 from services.ai_service import QueryOptimizerAIService
 from services.confidence_service import ConfidenceScoreService
 from services.db_service import DatabaseSandboxService
@@ -34,6 +35,7 @@ from services.decision_tree_service import DecisionTreeService
 from services.equivalence_service import SemanticEquivalenceService
 from services.index_overhead_service import IndexOverheadService
 from services.transpiler_service import SQLTranspilerService
+from services.parameter_sensitivity_service import ParameterSensitivityService
 
 
 logger = logging.getLogger(__name__)
@@ -391,6 +393,18 @@ def benchmark_distribution(request: BenchmarkDistributionRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Distribution benchmark failed: {exc}") from exc
+
+
+@router.post("/api/parameter-sensitivity", response_model=ParameterSensitivityResponse)
+def parameter_sensitivity(request: ParameterSensitivityRequest):
+    """Compare parameter-group latency in the same disposable benchmark sandbox."""
+    try:
+        return ParameterSensitivityService.analyze(request)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Parameter sensitivity analysis failed")
+        raise HTTPException(status_code=500, detail=f"Parameter sensitivity analysis failed: {exc}") from exc
 
 
 @router.post("/api/equivalence-test", response_model=EquivalenceTestResponse)

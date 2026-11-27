@@ -445,3 +445,46 @@ class BenchmarkDistributionResponse(BaseModel):
     iqr_ms: float = 0.0
     outlier_samples: list[float] = []
     evidence_type: str = "measured"
+
+
+class ParameterSensitivityRequest(BaseModel):
+    ddl_schema: str = Field(min_length=10, max_length=50_000)
+    query: str = Field(min_length=6, max_length=50_000)
+    parameter_sets: list[dict[str, object] | list[object]] = Field(default_factory=list, max_length=24)
+    strategy: str = Field(default="auto", pattern="^(auto|manual)$")
+    iterations: int = Field(default=7, ge=3, le=30)
+    workload_profile: str = Field(default="uniform", max_length=32)
+    scale_multiplier: float = Field(default=1.0, ge=0.2, le=10.0)
+
+    @field_validator("ddl_schema", "query")
+    @classmethod
+    def non_blank_sensitivity(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("This field cannot be blank.")
+        return value.strip()
+
+
+class DiscoveredParameter(BaseModel):
+    key: str
+    position: int
+    style: str
+    inferred_type: str
+    column: str | None = None
+    operator: str | None = None
+    usage: str = "unknown"
+    mapping_ambiguous: bool = False
+
+
+class ParameterSensitivityResponse(BaseModel):
+    status: str
+    parameters: list[DiscoveredParameter]
+    groups: list[dict[str, object]]
+    sensitivity_score: float | None = None
+    score_method: str
+    metrics: dict[str, float | int | None]
+    summary: str
+    observations: list[str]
+    sample_size_sufficient: bool
+    query_plan: str | None = None
+    value_source: str = "manual"
+    slowest_parameter_values: dict[str, object] | None = None
