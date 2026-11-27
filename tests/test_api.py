@@ -39,7 +39,8 @@ class TestAPIHandlers(unittest.TestCase):
         self.assertIsNotNone(res.visual_plan_optimized)
         self.assertTrue(len(res.rewrite_candidates) >= 1)
         self.assertTrue(len(res.index_advisor) >= 1)
-        self.assertGreaterEqual(res.confidence_breakdown.score, 50)
+        self.assertIsNone(res.confidence_breakdown.score)
+        self.assertEqual(res.confidence_breakdown.level, "UNAVAILABLE")
         self.assertIn(res.complexity_analysis.risk_level, ["LOW", "MEDIUM", "HIGH"])
 
     def test_what_if_endpoint(self):

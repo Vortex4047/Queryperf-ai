@@ -1,7 +1,4 @@
-import json
-import os
 import re
-import urllib.request
 from schemas import EngineType, NaturalLanguageResponse
 
 
@@ -9,50 +6,7 @@ class NaturalLanguageSQLService:
     """Translates natural language descriptions into valid, schema-aware SQL queries."""
 
     def translate_to_sql(self, prompt: str, ddl: str, engine: EngineType = EngineType.SQLITE) -> NaturalLanguageResponse:
-        # Try Ollama model first if configured
-        try:
-            ollama_res = self._call_ollama_nlp(prompt, ddl, engine)
-            if ollama_res:
-                return ollama_res
-        except Exception:
-            pass
-
-        # Robust heuristic fallback
         return self._heuristic_nlp(prompt, ddl, engine)
-
-    def _call_ollama_nlp(self, prompt: str, ddl: str, engine: EngineType) -> NaturalLanguageResponse | None:
-        base_url = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/")
-        endpoint = f"{base_url}/api/chat"
-        system = f"""You are an expert SQL DBA. Given a database schema DDL and an English request, generate ONLY a valid, read-only SELECT SQL query for {engine.value}.
-Return JSON:
-{{
-  "generated_sql": "SELECT ...",
-  "explanation": "...",
-  "identified_entities": ["customers", "orders"],
-  "confidence_score": 95
-}}"""
-        user_msg = f"DDL:\n{ddl}\n\nUSER REQUEST:\n{prompt}"
-        payload = json.dumps({
-            "model": os.getenv("OLLAMA_MODEL", "llama3.2"),
-            "stream": False,
-            "format": "json",
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user_msg},
-            ],
-            "options": {"temperature": 0.1},
-        }).encode("utf-8")
-
-        req = urllib.request.Request(endpoint, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            content = json.loads(data["message"]["content"])
-            return NaturalLanguageResponse(
-                generated_sql=content.get("generated_sql", "").strip(),
-                explanation=content.get("explanation", "Generated via Ollama SQL Copilot"),
-                identified_entities=content.get("identified_entities", ["customers", "orders"]),
-                confidence_score=int(content.get("confidence_score", 90)),
-            )
 
     def _heuristic_nlp(self, prompt: str, ddl: str, engine: EngineType) -> NaturalLanguageResponse:
         p_lower = prompt.lower()

@@ -1,0 +1,7 @@
+# Benchmarking
+
+QueryPerf's SQLite sandbox creates a fresh in-memory database and deterministically seeds it for each request. Distribution benchmarks perform two unrecorded warm-up executions followed by the requested recorded executions. Timings use `perf_counter_ns`; every query execution has a three-second SQLite progress-handler deadline and results are capped to 250 rows where the query shape permits.
+
+The original and candidate query run against the same connection, rows, parameters embedded in the SQL, and configured schema/index state within an optimization request. The current API has no bind-parameter interface. Candidate ordering and SQLite's shared page/cache state can affect results; QueryPerf does not reset OS caches or guarantee cold-cache runs. Index trials alter planner/index state by design and are not interchangeable with baseline comparisons. SQLite results describe this synthetic SQLite workload only and do not predict PostgreSQL or MySQL performance.
+
+Distribution samples are direct measurements. The median, mean, extrema, p90, p95, standard deviation, IQR, and IQR outlier list are calculated from those samples. Results are descriptive; no improvement should be called statistically significant without a suitable paired experiment and uncertainty analysis. Increasing measured iterations improves repeatability. `iterations` remains the count of measured samples; `warmup_iterations` reports the separately executed warm-ups.

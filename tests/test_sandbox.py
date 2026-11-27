@@ -41,6 +41,47 @@ class TestDatabaseSandbox(unittest.TestCase):
         self.assertEqual(len(dist.samples), 10)
         self.assertGreaterEqual(dist.max_ms, dist.min_ms)
         self.assertEqual(len(dist.distribution_buckets), 5)
+        self.assertEqual(dist.warmup_iterations, 2)
+        self.assertEqual(dist.evidence_type, "measured")
+        self.assertGreaterEqual(dist.p90_ms, 0)
+
+    def test_read_only_validation_and_bypass_attempts(self):
+        for sql in [
+            "DELETE FROM orders", "WITH x AS (SELECT 1) DELETE FROM orders",
+            "SELECT 1; DELETE FROM orders", "EXPLAIN DELETE FROM orders",
+            "SELECT load_extension('x')", "PRAGMA user_version",
+        ]:
+            with self.assertRaises(ValueError):
+                self.sandbox.validate_read_only_query(sql)
+
+    def test_execute_rejects_multiple_statements(self):
+        conn, cursor = self.sandbox._initialize(self.ddl)
+        try:
+            with self.assertRaises(ValueError):
+                self.sandbox.benchmark_query(cursor, "SELECT 1; SELECT 2", iterations=1)
+        finally:
+            conn.close()
+
+    def test_query_execution_timeout(self):
+        conn, cursor = self.sandbox._initialize(self.ddl)
+        try:
+            with self.assertRaises(ValueError):
+                self.sandbox._timed_execution(
+                    cursor,
+                    "WITH RECURSIVE t(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM t) SELECT sum(x) FROM t",
+                )
+        finally:
+            conn.close()
+
+    def test_benchmark_has_distinct_warmups_and_samples(self):
+        conn, cursor = self.sandbox._initialize(self.ddl)
+        try:
+            mean, cpu, rows = self.sandbox.benchmark_query(cursor, "SELECT 1", iterations=3)
+            self.assertGreater(mean, 0)
+            self.assertGreaterEqual(cpu, 0)
+            self.assertEqual(rows, 1)
+        finally:
+            conn.close()
 
     def test_rewrite_candidates_generation(self):
         engine = QueryRewriteEngine()

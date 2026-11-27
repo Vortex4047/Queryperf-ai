@@ -1,66 +1,14 @@
-import json
-import os
 import re
-import urllib.error
-import urllib.request
-from typing import Any
-from urllib.parse import urlparse
-
-from dotenv import load_dotenv
 
 from schemas import AIAnalysis, AntiPattern, IndexRecommendation
 from services.linter_service import SQLLinterService
-
-load_dotenv()
-
-
-SYSTEM_PROMPT = """You are a Senior Principal DBA, query performance expert, and SQL linter. Analyze the SQLite DDL, SQL query, and EXPLAIN QUERY PLAN. Return ONLY valid JSON with: health_score_original (integer 0-100), health_score_optimized (integer 0-100), detected_anti_patterns (array of pattern_name, severity, estimated_impact, why, suggested_rewrite), bottleneck_analysis, original_plan_summary, optimized_query, index_recommendations (array of index_command and reason), time_complexity_improvement, and key_takeaway. Keep optimized SQL semantically equivalent and recommendations valid SQLite CREATE INDEX statements."""
-
-OLLAMA_SCHEMA = AIAnalysis.model_json_schema()
-
 
 class QueryOptimizerAIService:
     def __init__(self):
         self.linter = SQLLinterService()
 
     def analyze(self, ddl: str, query: str, execution_plan: str) -> tuple[AIAnalysis, str]:
-        prompt = f"{SYSTEM_PROMPT}\n\nDDL:\n{ddl}\n\nQUERY:\n{query}\n\nPLAN:\n{execution_plan}"
-        try:
-            result = self._call_model(prompt)
-            if result:
-                return AIAnalysis.model_validate(result), f"Ollama · {os.getenv('OLLAMA_MODEL', 'llama3.2')}"
-        except Exception:
-            pass
         return self._local_analysis(query, execution_plan), "Local deterministic linter"
-
-    def _call_model(self, prompt: str) -> dict[str, Any] | None:
-        base_url = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/")
-        host = (urlparse(base_url).hostname or "").lower()
-        if host not in {"localhost", "127.0.0.1", "::1"} and os.getenv("ALLOW_REMOTE_OLLAMA", "false").lower() != "true":
-            raise RuntimeError("Remote Ollama endpoints are disabled to protect schema and query privacy.")
-        endpoint = base_url + "/api/chat"
-        payload = json.dumps({
-            "model": os.getenv("OLLAMA_MODEL", "llama3.2"),
-            "stream": False,
-            "format": OLLAMA_SCHEMA,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": prompt},
-            ],
-            "options": {"temperature": 0},
-        }).encode("utf-8")
-        request = urllib.request.Request(endpoint, data=payload, headers={"Content-Type": "application/json", "Accept": "application/json"}, method="POST")
-        try:
-            with urllib.request.urlopen(request, timeout=25) as response:
-                body = json.loads(response.read().decode("utf-8"))
-            return self._parse_json(body["message"]["content"])
-        except (urllib.error.URLError, urllib.error.HTTPError, KeyError, json.JSONDecodeError) as exc:
-            raise RuntimeError(f"Ollama is unavailable or returned invalid JSON: {exc}") from exc
-
-    @staticmethod
-    def _parse_json(text: str) -> dict[str, Any]:
-        clean = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", text.strip(), flags=re.I)
-        return json.loads(clean)
 
     def _local_analysis(self, query: str, plan: str) -> AIAnalysis:
         # Utilize comprehensive 18+ rules linter service

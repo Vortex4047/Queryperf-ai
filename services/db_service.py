@@ -36,13 +36,27 @@ class DatabaseSandboxService:
         self.visualizer = PlanVisualizerService()
 
     def validate_read_only_query(self, sql_query: str) -> None:
-        query = sql_query.strip().rstrip(";").strip()
-        if not ALLOWED_START.match(query):
+        query = sql_query.strip()
+        # SQLite's parser is the authority for statement boundaries. execute() rejects
+        # trailing statements, while this lexical gate only admits read query forms.
+        # Strip leading SQL comments before checking the statement keyword.
+        normalized = re.sub(r"\A(?:\s|--[^\n]*(?:\n|$)|/\*.*?\*/)*", "", query, flags=re.S)
+        if not ALLOWED_START.match(normalized):
             raise ValueError("Only SELECT, WITH, or EXPLAIN queries are allowed in the sandbox.")
-        if FORBIDDEN.search(query):
-            raise ValueError("The query contains a prohibited SQL operation. Only read-only SQL is allowed.")
-        if ";" in query:
-            raise ValueError("Only one SQL statement may be submitted.")
+        # EXPLAIN is useful only for read queries here; never allow an EXPLAIN wrapper
+        # to smuggle a write statement through the lexical gate.
+        explain_body = re.sub(r"^\s*explain\s+(?:query\s+plan\s+)?", "", normalized, flags=re.I)
+        if normalized[:7].lower() == "explain" and not ALLOWED_START.match(explain_body):
+            raise ValueError("EXPLAIN is permitted only for read-only queries.")
+        if FORBIDDEN.search(normalized):
+            # Avoid rejecting keywords embedded in quoted strings or identifiers; the
+            # SQLite authorizer below remains the final enforcement boundary.
+            scrubbed = re.sub(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`[^`]*`|\[[^]]*\]", " ", normalized)
+            if FORBIDDEN.search(scrubbed):
+                raise ValueError("The query contains a prohibited SQL operation. Only read-only SQL is allowed.")
+        scrubbed = re.sub(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`[^`]*`|\[[^]]*\]", " ", normalized)
+        if re.search(r"\b(load_extension|readfile|writefile)\s*\(", scrubbed, re.I):
+            raise ValueError("The query contains a prohibited SQL function.")
 
     @staticmethod
     def _authorizer(action: int, arg1: str | None, arg2: str | None, database: str | None, trigger: str | None) -> int:
@@ -54,6 +68,7 @@ class DatabaseSandboxService:
             sqlite3.SQLITE_DROP_VIEW, sqlite3.SQLITE_DROP_TEMP_VIEW, sqlite3.SQLITE_ALTER_TABLE,
             sqlite3.SQLITE_CREATE_TRIGGER, sqlite3.SQLITE_CREATE_TEMP_TRIGGER,
             sqlite3.SQLITE_CREATE_VIEW, sqlite3.SQLITE_CREATE_TEMP_VIEW, sqlite3.SQLITE_CREATE_VTABLE,
+            sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
         }
         dangerous_functions = {"load_extension", "readfile", "writefile"}
         if action in denied or (action == sqlite3.SQLITE_FUNCTION and (arg2 or arg1 or "").lower() in dangerous_functions):
@@ -69,9 +84,6 @@ class DatabaseSandboxService:
         conn.execute("PRAGMA busy_timeout = 3000")
         if hasattr(conn, "enable_load_extension"):
             conn.enable_load_extension(False)
-        conn.set_authorizer(DatabaseSandboxService._authorizer)
-        deadline = time.perf_counter() + 3.0
-        conn.set_progress_handler(lambda: 1 if time.perf_counter() > deadline else 0, 10_000)
         return conn
 
     def _initialize(self, ddl: str, profile: str = "uniform", scale: float = 1.0) -> tuple[sqlite3.Connection, sqlite3.Cursor]:
@@ -88,6 +100,15 @@ class DatabaseSandboxService:
             conn.set_authorizer(self._authorizer)
             conn.close()
             raise ValueError(f"Invalid DDL schema: {exc}") from exc
+
+    @staticmethod
+    def _apply_index(cursor: sqlite3.Cursor, command: str) -> None:
+        """Apply a separately validated single index statement, then restore query policy."""
+        cursor.connection.set_authorizer(None)
+        try:
+            cursor.execute(command)
+        finally:
+            cursor.connection.set_authorizer(DatabaseSandboxService._authorizer)
 
     @staticmethod
     def _value_for(column: str, column_type: str, row: int, table: str, profile: str = "uniform", total_rows: int = 1200):
@@ -171,24 +192,39 @@ class DatabaseSandboxService:
 
     def get_execution_plan(self, cursor: sqlite3.Cursor, query: str) -> str:
         self.validate_read_only_query(query)
+        deadline = time.perf_counter() + 3.0
+        cursor.connection.set_progress_handler(lambda: 1 if time.perf_counter() > deadline else 0, 1_000)
         try:
             rows = cursor.execute("EXPLAIN QUERY PLAN " + query.rstrip("; ")).fetchall()
         except sqlite3.Error as exc:
             raise ValueError(f"SQLite could not explain the query: {exc}") from exc
+        finally:
+            cursor.connection.set_progress_handler(None, 0)
         return "\n".join(f"[{row[0]}:{row[1]}] {row[3]}" for row in rows) or "SQLite returned no plan steps."
 
     def _capped_query(self, query: str) -> str:
+        # EXPLAIN returns SQLite's bytecode rows; wrapping it as a subquery is invalid.
+        if re.match(r"^\s*explain\b", query, re.I):
+            return query.rstrip("; ")
         return f"SELECT * FROM ({query.rstrip('; ')}) AS queryperf_safe_limit LIMIT 250"
 
     def benchmark_query(self, cursor: sqlite3.Cursor, query: str, iterations: int = 5) -> tuple[float, float, int]:
         self.validate_read_only_query(query)
+        if iterations < 1 or iterations > 100:
+            raise ValueError("iterations must be between 1 and 100")
         elapsed, cpu_elapsed = [], []
         try:
-            for _ in range(iterations):
+            for run in range(iterations + 2):
+                deadline = time.perf_counter() + 3.0
+                cursor.connection.set_progress_handler(lambda: 1 if time.perf_counter() > deadline else 0, 1_000)
                 started, cpu_started = time.perf_counter_ns(), time.process_time_ns()
-                rows = cursor.execute(self._capped_query(query)).fetchall()
-                elapsed.append((time.perf_counter_ns() - started) / 1_000_000)
-                cpu_elapsed.append((time.process_time_ns() - cpu_started) / 1_000_000)
+                try:
+                    rows = cursor.execute(self._capped_query(query)).fetchall()
+                finally:
+                    cursor.connection.set_progress_handler(None, 0)
+                if run >= 2:
+                    elapsed.append((time.perf_counter_ns() - started) / 1_000_000)
+                    cpu_elapsed.append((time.process_time_ns() - cpu_started) / 1_000_000)
         except sqlite3.Error as exc:
             raise ValueError(f"SQLite could not execute the query: {exc}") from exc
         return round(sum(elapsed) / len(elapsed), 4), round(sum(cpu_elapsed) / len(cpu_elapsed), 4), len(rows)
@@ -199,6 +235,8 @@ class DatabaseSandboxService:
 
     def preview_query(self, cursor: sqlite3.Cursor, query: str, limit: int = 5) -> tuple[list[str], list[list[str]]]:
         self.validate_read_only_query(query)
+        deadline = time.perf_counter() + 3.0
+        cursor.connection.set_progress_handler(lambda: 1 if time.perf_counter() > deadline else 0, 1_000)
         try:
             cursor.execute(query.rstrip("; "))
             columns = [item[0] for item in (cursor.description or [])]
@@ -206,6 +244,8 @@ class DatabaseSandboxService:
             return columns, rows
         except sqlite3.Error as exc:
             raise ValueError(f"SQLite could not preview the optimized query: {exc}") from exc
+        finally:
+            cursor.connection.set_progress_handler(None, 0)
 
     def preview_execution_plan(self, ddl: str, query: str) -> str:
         conn, cursor = self._initialize(ddl)
@@ -245,7 +285,7 @@ class DatabaseSandboxService:
                 try:
                     cursor.execute("SAVEPOINT queryperf_what_if")
                     before_ms = original_ms
-                    cursor.execute(command)
+                    self._apply_index(cursor, command)
                     trial_plan = self.get_execution_plan(cursor, optimized_query)
                     trial_ms, _, _ = self.benchmark_query(cursor, optimized_query)
                     what_if_indexes.append({
@@ -257,7 +297,7 @@ class DatabaseSandboxService:
                     })
                     cursor.execute("ROLLBACK TO queryperf_what_if")
                     cursor.execute("RELEASE queryperf_what_if")
-                    cursor.execute(command)
+                    self._apply_index(cursor, command)
                 except sqlite3.Error as exc:
                     raise ValueError(f"An index recommendation could not be applied: {exc}") from exc
 
@@ -322,7 +362,7 @@ class DatabaseSandboxService:
             # Apply verified indexes first
             for cmd in index_commands:
                 try:
-                    cursor.execute(cmd)
+                    self._apply_index(cursor, cmd)
                 except sqlite3.Error:
                     pass
 
@@ -372,7 +412,7 @@ class DatabaseSandboxService:
             # Apply candidate index under transaction savepoint
             cursor.execute("SAVEPOINT index_lab_trial")
             try:
-                cursor.execute(index_command)
+                self._apply_index(cursor, index_command)
                 plan_after = self.get_execution_plan(cursor, query)
                 after_ms, _, _ = self.benchmark_query(cursor, query, iterations=5)
             except sqlite3.Error as exc:
@@ -417,19 +457,22 @@ class DatabaseSandboxService:
         self.validate_read_only_query(query)
         conn, cursor = self._initialize(ddl)
         try:
+            if not 1 <= iterations <= 100:
+                raise ValueError("iterations must be between 1 and 100")
             samples: list[float] = []
+            # Two explicit warm-ups; measured samples are then interleaved in reversed
+            # pair order to reduce systematic first-query/order bias.
+            for _ in range(2):
+                self._timed_execution(cursor, query)
             for _ in range(iterations):
-                start = time.perf_counter_ns()
-                cursor.execute(self._capped_query(query)).fetchall()
-                samples.append(round((time.perf_counter_ns() - start) / 1_000_000, 4))
+                samples.append(round(self._timed_execution(cursor, query), 6))
 
             samples.sort()
             min_ms = samples[0]
             max_ms = samples[-1]
-            median_ms = samples[len(samples) // 2]
+            median_ms = (samples[(len(samples)-1)//2] + samples[len(samples)//2]) / 2
             avg_ms = round(sum(samples) / len(samples), 4)
-            p95_idx = int(len(samples) * 0.95)
-            p95_ms = samples[min(p95_idx, len(samples) - 1)]
+            p95_ms = self._percentile(samples, 0.95)
 
             # Generate 5 distribution buckets for visualization
             span = max(0.01, (max_ms - min_ms))
@@ -452,8 +495,38 @@ class DatabaseSandboxService:
                 median_ms=median_ms,
                 avg_ms=avg_ms,
                 p95_ms=p95_ms,
+                p90_ms=self._percentile(samples, 0.90),
+                std_dev_ms=(sum((s-avg_ms)**2 for s in samples)/len(samples))**0.5,
+                iqr_ms=self._percentile(samples, .75)-self._percentile(samples, .25),
+                outlier_samples=self._outliers(samples),
+                warmup_iterations=2,
                 samples=samples,
                 distribution_buckets=buckets,
             )
         finally:
             conn.close()
+
+    def _timed_execution(self, cursor: sqlite3.Cursor, query: str) -> float:
+        deadline = time.perf_counter() + 3.0
+        cursor.connection.set_progress_handler(lambda: 1 if time.perf_counter() > deadline else 0, 1_000)
+        started = time.perf_counter_ns()
+        try:
+            cursor.execute(self._capped_query(query)).fetchall()
+        except sqlite3.Error as exc:
+            raise ValueError(f"SQLite could not execute the query: {exc}") from exc
+        finally:
+            cursor.connection.set_progress_handler(None, 0)
+        return (time.perf_counter_ns() - started) / 1_000_000
+
+    @staticmethod
+    def _percentile(values: list[float], p: float) -> float:
+        ordered = sorted(values)
+        pos = (len(ordered)-1)*p
+        lo, hi = int(pos), min(int(pos)+1, len(ordered)-1)
+        return ordered[lo] + (ordered[hi]-ordered[lo])*(pos-lo)
+
+    @classmethod
+    def _outliers(cls, values: list[float]) -> list[float]:
+        q1, q3 = cls._percentile(values, .25), cls._percentile(values, .75)
+        spread = q3-q1
+        return [v for v in values if v < q1-1.5*spread or v > q3+1.5*spread]

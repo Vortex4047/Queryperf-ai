@@ -141,8 +141,8 @@ class ConfidenceCheckItem(BaseModel):
 
 
 class ConfidenceBreakdown(BaseModel):
-    score: int = Field(ge=0, le=100)
-    level: str  # HIGH, MEDIUM, LOW
+    score: int | None = Field(default=None, ge=0, le=100)
+    level: str  # HIGH, MEDIUM, LOW, UNAVAILABLE
     checklist: list[ConfidenceCheckItem]
     penalties: list[str] = []
 
@@ -439,3 +439,9 @@ class BenchmarkDistributionResponse(BaseModel):
     p95_ms: float
     samples: list[float]
     distribution_buckets: list[dict]
+    warmup_iterations: int = 2
+    p90_ms: float = 0.0
+    std_dev_ms: float = 0.0
+    iqr_ms: float = 0.0
+    outlier_samples: list[float] = []
+    evidence_type: str = "measured"

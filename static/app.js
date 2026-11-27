@@ -18,7 +18,32 @@
   };
   let current = null, activeEditor = 'query', activeView = 'overview', running = false;
   const query = $('#queryInput'), schema = $('#schemaInput');
+  let completionSchema = null, completionItems = [], completionVisibleItems = [], completionSelection = 0;
   query.value = samples.ecommerce.query; schema.value = samples.ecommerce.schema;
+  const workspaceKey = 'queryperf.workspaceDraft';
+  let draftTimer;
+  function readWorkspaceDraft() {
+    try {
+      const draft = JSON.parse(sessionStorage.getItem(workspaceKey) || 'null');
+      if (!draft || typeof draft.query !== 'string' || typeof draft.schema !== 'string') return false;
+      query.value = draft.query; schema.value = draft.schema;
+      $('#engineSelect').value = ['sqlite','postgres','mysql'].includes(draft.engine) ? draft.engine : 'sqlite';
+      $('#workloadProfile').value = ['uniform','pareto_skewed','bursty_timeseries','high_cardinality'].includes(draft.workload) ? draft.workload : 'uniform';
+      $('#scaleMultiplier').value = ['0.5','1','2','5','10'].includes(String(draft.scale)) ? String(draft.scale) : '1';
+      return true;
+    } catch (_) { return false; }
+  }
+  function saveWorkspaceDraft() {
+    $('#draftStatus').textContent = 'Saving…';
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => {
+      try {
+        sessionStorage.setItem(workspaceKey, JSON.stringify({query:query.value,schema:schema.value,engine:$('#engineSelect').value,workload:$('#workloadProfile').value,scale:$('#scaleMultiplier').value,savedAt:Date.now()}));
+        $('#draftStatus').textContent = 'Saved in this tab';
+      } catch (_) { $('#draftStatus').textContent = 'Save unavailable'; }
+    }, 350);
+  }
+  readWorkspaceDraft();
 
   function toast(message, error = false) {
     const region = $('#toastRegion'); region.innerHTML = `<div class="toast ${error ? 'error' : ''}">${esc(message)}</div>`;
@@ -32,8 +57,53 @@
   }
   function setEditor(which) {
     activeEditor = which;
+    hideCompletions();
     query.classList.toggle('is-hidden', which !== 'query'); schema.classList.toggle('is-hidden', which !== 'schema');
-    $$('.tab-pills button').forEach(b => b.classList.toggle('active', b.dataset.editor === which)); editorStats();
+    $$('[data-editor]').forEach(b => b.classList.toggle('active', b.dataset.editor === which)); editorStats();
+  }
+  async function showCompletions() {
+    if (activeEditor !== 'query') { setEditor('query'); query.focus(); }
+    const schemaText = schema.value.trim();
+    if (!schemaText) { toast('Add a schema before requesting SQL hints.', true); return; }
+    try {
+      if (completionSchema !== schemaText) {
+        const data = await api('/api/schema-completions', {ddl_schema:schema.value,slow_query:query.value.trim().length >= 6 ? query.value : 'SELECT 1;'});
+        if (schema.value.trim() !== schemaText) return;
+        completionItems = [
+          ...Object.entries(data.tables || {}).flatMap(([table, columns]) => [
+            {value:table,kind:'TABLE'},
+            ...columns.flatMap(column => [{value:column,kind:'COLUMN'},{value:`${table}.${column}`,kind:'COLUMN'}]),
+          ]),
+          ...(data.keywords || []).map(value => ({value,kind:'KEYWORD'})),
+        ].filter((item,index,all) => all.findIndex(candidate => candidate.value.toLowerCase() === item.value.toLowerCase()) === index);
+        completionSchema = schemaText;
+      }
+      const caret = query.selectionStart;
+      const before = query.value.slice(0, caret);
+      const token = before.match(/[A-Za-z0-9_$.]+$/)?.[0]?.toLowerCase() || '';
+      let matches = completionItems.filter(item => !token || item.value.toLowerCase().startsWith(token));
+      if (!matches.length && token) matches = completionItems;
+      completionVisibleItems = matches.slice(0, 24);
+      completionSelection = 0;
+      renderCompletions();
+    } catch (error) { toast(`Could not load schema hints: ${error.message}`, true); }
+  }
+  function renderCompletions() {
+    const menu = $('#completionMenu');
+    if (!completionVisibleItems.length) { hideCompletions(); toast('No schema hints are available.', true); return; }
+    menu.innerHTML = `<div class="completion-heading">SCHEMA HINTS <span>↑ ↓ SELECT · ENTER APPLY · ESC CLOSE</span></div>${completionVisibleItems.map((item,index) => `<button class="completion-item ${index === completionSelection ? 'selected' : ''}" role="option" aria-selected="${index === completionSelection}" data-completion-index="${index}"><span>${esc(item.value)}</span><small>${esc(item.kind)}</small></button>`).join('')}`;
+    menu.classList.remove('is-hidden');
+  }
+  function hideCompletions() { $('#completionMenu').classList.add('is-hidden'); }
+  function applyCompletion(index) {
+    const item = completionVisibleItems[index]; if (!item) return;
+    const caret = query.selectionStart;
+    const startText = query.value.slice(0, caret);
+    const endText = query.value.slice(caret);
+    const start = startText.search(/[A-Za-z0-9_$.]+$/) < 0 ? caret : startText.search(/[A-Za-z0-9_$.]+$/);
+    const suffixLength = endText.match(/^[A-Za-z0-9_$.]*/)?.[0].length || 0;
+    query.setRangeText(`${item.value} `, start, caret + suffixLength, 'end');
+    hideCompletions(); query.focus(); editorStats(); saveWorkspaceDraft();
   }
   function setView(which) {
     activeView = which;
@@ -123,7 +193,7 @@
       const rows = await api('/api/history');
       const body = rows.length ? `<div style="overflow:auto"><table class="data-table"><thead><tr><th>QUERY</th><th>LAST RUN</th><th>RUNS</th><th class="num">LATEST TIME</th><th class="num">SPEEDUP</th></tr></thead><tbody>${rows.map(row => `<tr class="hist-row" data-query="${encodeURIComponent(row.query_preview || '')}"><td>${esc(row.query_preview)}</td><td>${esc(row.last_seen)}</td><td class="num">${row.runs}</td><td class="num">${prettyMs(row.execution_ms)}</td><td class="num">${esc(row.latest_speedup)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-row">No analysis runs recorded yet.</div>';
       openModal('Run history', body);
-      $$('.hist-row').forEach(row => row.addEventListener('click', () => { query.value = decodeURIComponent(row.dataset.query); setEditor('query'); closeModal(); editorStats(); toast('Query loaded from history.'); }));
+      $$('.hist-row').forEach(row => row.addEventListener('click', () => { query.value = decodeURIComponent(row.dataset.query); setEditor('query'); closeModal(); editorStats(); saveWorkspaceDraft(); toast('Query loaded from history.'); }));
     } catch (error) { toast(error.message, true); }
   }
   function showToolbox() {
@@ -153,7 +223,7 @@
       } else if (name === 'nl') {
         const data = await api('/api/nl-to-sql', {prompt:$('#nlPrompt').value,ddl_schema:schema.value,engine:$('#engineSelect').value});
         output.innerHTML = `<div class="tool-result tool-violet"><div class="tool-result-top"><span>GENERATED SQL</span><span class="tag">${data.confidence_score}% confidence</span></div>${codeBlock(data.generated_sql)}<div class="summary-text" style="padding:12px">${esc(data.explanation)}</div><button id="applyToolSql" class="run-button">Use in editor</button></div>`;
-        $('#applyToolSql').onclick = () => { query.value=data.generated_sql; closeModal(); setEditor('query'); editorStats(); toast('Draft SQL loaded. Review it before running.'); };
+        $('#applyToolSql').onclick = () => { query.value=data.generated_sql; closeModal(); setEditor('query'); editorStats(); saveWorkspaceDraft(); toast('Draft SQL loaded. Review it before running.'); };
       } else if (name === 'index') {
         const data = await api('/api/what-if', {ddl_schema:schema.value,query:query.value,index_command:$('#indexCommand').value,engine:$('#engineSelect').value});
         const positive = data.speedup_percent > 0;
@@ -203,7 +273,7 @@
     };
     $$('[data-load-draft]').forEach(button => button.onclick = () => {
       const draft = readSavedQueries().find(item => item.id === button.dataset.loadDraft); if (!draft) return;
-      query.value=draft.query; schema.value=draft.schema; $('#engineSelect').value=draft.engine || 'sqlite'; $('#workloadProfile').value=draft.workload || 'uniform'; $('#scaleMultiplier').value=draft.scale || '1'; setEditor('query'); closeModal(); editorStats(); toast(`Loaded “${draft.name}”.`);
+      query.value=draft.query; schema.value=draft.schema; $('#engineSelect').value=draft.engine || 'sqlite'; $('#workloadProfile').value=draft.workload || 'uniform'; $('#scaleMultiplier').value=draft.scale || '1'; setEditor('query'); closeModal(); editorStats(); saveWorkspaceDraft(); toast(`Loaded “${draft.name}”.`);
     });
     $$('[data-delete-draft]').forEach(button => button.onclick = () => { localStorage.setItem('queryperf.savedQueries',JSON.stringify(readSavedQueries().filter(item=>item.id!==button.dataset.deleteDraft))); showSavedQueries(); });
   }
@@ -232,26 +302,32 @@
       try {
         const data = await api('/api/transpile', {sql:query.value,from_engine:$('#fromEngine').value,to_engine:$('#toEngine').value});
         $('#transpileResult').innerHTML = `${codeBlock(data.transpiled_sql, String(data.target_engine).toUpperCase())}<div class="block-body">${[...(data.dialects_hints || []),...(data.planner_differences || [])].map(n => `<div class="summary-text" style="padding:4px 0">${esc(n)}</div>`).join('')}<button class="run-button" id="applySql" style="margin-top:12px">Use translated SQL</button></div>`;
-        $('#applySql').onclick = () => { query.value = data.transpiled_sql; closeModal(); setEditor('query'); editorStats(); toast('Translated SQL loaded into the editor.'); };
+        $('#applySql').onclick = () => { query.value = data.transpiled_sql; closeModal(); setEditor('query'); editorStats(); saveWorkspaceDraft(); toast('Translated SQL loaded into the editor.'); };
       } catch (error) { toast(error.message, true); }
     };
   }
 
-  $$('.tab-pills button').forEach(button => button.addEventListener('click', () => setEditor(button.dataset.editor)));
+  $$('[data-editor]').forEach(button => button.addEventListener('click', () => setEditor(button.dataset.editor)));
   $$('.result-tabs button').forEach(button => button.addEventListener('click', () => setView(button.dataset.view)));
-  [query,schema].forEach(el => el.addEventListener('input', editorStats));
+  $('#completeBtn').addEventListener('click', showCompletions);
+  $('#completionMenu').addEventListener('click', event => {
+    const option = event.target.closest('[data-completion-index]');
+    if (option) applyCompletion(Number(option.dataset.completionIndex));
+  });
+  [query,schema].forEach(el => el.addEventListener('input', () => { editorStats(); saveWorkspaceDraft(); }));
+  ['engineSelect','workloadProfile','scaleMultiplier'].forEach(id => $(`#${id}`).addEventListener('change', saveWorkspaceDraft));
   $('#analyzeBtn').addEventListener('click', analyze);
-  $('#loadSample').addEventListener('click', () => { const item = samples[$('#sampleSelect').value]; schema.value=item.schema; query.value=item.query; editorStats(); toast('Scenario loaded.'); });
-  $$('[data-sample]').forEach(button => button.addEventListener('click', () => { const item=samples[button.dataset.sample]; schema.value=item.schema; query.value=item.query; editorStats(); setEditor('query'); }));
-  $('#clearBtn').addEventListener('click', () => { (activeEditor === 'query' ? query : schema).value=''; editorStats(); });
-  $('#formatBtn').addEventListener('click', () => { const el=activeEditor === 'query' ? query : schema; el.value=el.value.replace(/\s+(FROM|WHERE|JOIN|LEFT JOIN|RIGHT JOIN|INNER JOIN|GROUP BY|ORDER BY|HAVING|LIMIT)\b/gi,'\n$1').replace(/\s+(AND|OR)\s+/gi,'\n  $1 '); editorStats(); });
+  $('#loadSample').addEventListener('click', () => { const item = samples[$('#sampleSelect').value]; schema.value=item.schema; query.value=item.query; editorStats(); saveWorkspaceDraft(); toast('Scenario loaded.'); });
+  $$('[data-sample]').forEach(button => button.addEventListener('click', () => { const item=samples[button.dataset.sample]; schema.value=item.schema; query.value=item.query; editorStats(); setEditor('query'); saveWorkspaceDraft(); }));
+  $('#clearBtn').addEventListener('click', () => { (activeEditor === 'query' ? query : schema).value=''; editorStats(); saveWorkspaceDraft(); });
+  $('#formatBtn').addEventListener('click', () => { const el=activeEditor === 'query' ? query : schema; el.value=el.value.replace(/\s+(FROM|WHERE|JOIN|LEFT JOIN|RIGHT JOIN|INNER JOIN|GROUP BY|ORDER BY|HAVING|LIMIT)\b/gi,'\n$1').replace(/\s+(AND|OR)\s+/gi,'\n  $1 '); editorStats(); saveWorkspaceDraft(); });
   $('#historyOpen').addEventListener('click', showHistory);
   $('#toolboxOpen').addEventListener('click', showToolbox);
   $('#transpileOpen').addEventListener('click', transpile);
   $('#exportJson').addEventListener('click', exportJson);
   $('#exportReport').addEventListener('click', () => window.print());
   document.addEventListener('click', event => { if (event.target.closest('[data-open-migrations]')) showMigrations(); });
-  $('#helpOpen').addEventListener('click', () => openModal('Keyboard shortcuts', '<div class="data-table"><div style="padding:10px 0;border-bottom:1px solid var(--line)">Run analysis <span class="tag" style="float:right">⌘ / CTRL + ENTER</span></div><div style="padding:10px 0;border-bottom:1px solid var(--line)">Switch to query <span class="tag" style="float:right">ALT + 1</span></div><div style="padding:10px 0">Switch to schema <span class="tag" style="float:right">ALT + 2</span></div></div>'));
+  $('#helpOpen').addEventListener('click', () => openModal('Keyboard shortcuts', '<div class="data-table"><div style="padding:10px 0;border-bottom:1px solid var(--line)">Run analysis <span class="tag" style="float:right">⌘ / CTRL + ENTER</span></div><div style="padding:10px 0;border-bottom:1px solid var(--line)">Show SQL schema hints <span class="tag" style="float:right">CTRL + SPACE</span></div><div style="padding:10px 0;border-bottom:1px solid var(--line)">Switch to query <span class="tag" style="float:right">ALT + 1</span></div><div style="padding:10px 0">Switch to schema <span class="tag" style="float:right">ALT + 2</span></div></div>'));
   $('#engineSelect').addEventListener('change', e => { if (e.target.value !== 'sqlite') toast('Analysis is benchmarked in SQLite; selected engine applies to dialect translation.', true); });
   document.addEventListener('click', async event => {
     const button = event.target.closest('[data-copy]'); if (!button) return;
@@ -261,9 +337,16 @@
   });
   document.addEventListener('keydown', event => {
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); analyze(); }
+    if (event.ctrlKey && event.code === 'Space') { event.preventDefault(); showCompletions(); }
+    if (!$('#completionMenu').classList.contains('is-hidden')) {
+      if (event.key === 'ArrowDown') { event.preventDefault(); completionSelection = (completionSelection + 1) % completionVisibleItems.length; renderCompletions(); }
+      if (event.key === 'ArrowUp') { event.preventDefault(); completionSelection = (completionSelection + completionVisibleItems.length - 1) % completionVisibleItems.length; renderCompletions(); }
+      if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey) { event.preventDefault(); applyCompletion(completionSelection); }
+      if (event.key === 'Escape') hideCompletions();
+    }
     if (event.altKey && event.key === '1') setEditor('query');
     if (event.altKey && event.key === '2') setEditor('schema');
-    if (event.key === 'Escape') closeModal();
+    if (event.key === 'Escape') { hideCompletions(); closeModal(); }
   });
   $('#connectionText').textContent = 'CHECKING SANDBOX';
   api('/api/health').then(() => { $('#connectionText').textContent='SANDBOX ONLINE'; }).catch(() => { $('#connectionText').textContent='SANDBOX OFFLINE'; $('.connection i').style.background='var(--red)'; });
